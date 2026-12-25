@@ -15,6 +15,8 @@ pub enum Value {
     Number(f64),
     String(Rc<str>),
     Function(Rc<Closure>),
+    /// A method and the instance it was read from.
+    Method(Rc<Instance>, Rc<Closure>),
     Instance(Rc<Instance>),
 }
 
@@ -22,11 +24,15 @@ pub enum Value {
 pub struct Closure {
     pub function: usize,
     pub captured: Vec<Cell>,
+    /// Only for a function that creates a struct.
+    pub methods: Vec<Rc<Closure>>,
 }
 
 #[derive(Debug)]
 pub struct Instance {
     pub id: u16,
+    /// The function that created it, which has its methods.
+    pub constructor: Rc<Closure>,
     pub fields: RefCell<Vec<Value>>,
 }
 
@@ -54,6 +60,9 @@ impl Value {
             (Value::String(a), Value::String(b)) => a == b,
             (Value::Function(a), Value::Function(b)) => Rc::ptr_eq(a, b),
             (Value::Instance(a), Value::Instance(b)) => Rc::ptr_eq(a, b),
+            (Value::Method(a, method), Value::Method(b, other)) => {
+                Rc::ptr_eq(a, b) && Rc::ptr_eq(method, other)
+            }
             _ => false,
         }
     }
@@ -77,7 +86,7 @@ impl Value {
             Value::Bool(_) => "bool",
             Value::Number(_) => "number",
             Value::String(_) => "string",
-            Value::Function(_) => "function",
+            Value::Function(_) | Value::Method(..) => "function",
             Value::Instance(instance) => &bytecode.structs[instance.id as usize].name,
         }
     }
@@ -97,7 +106,7 @@ impl Value {
             Value::Bool(value) => value.to_string(),
             Value::Number(value) => value.to_string(),
             Value::String(value) => format!("\"{}\"", value),
-            Value::Function(closure) => {
+            Value::Function(closure) | Value::Method(_, closure) => {
                 format!("<fun {}>", bytecode.functions[closure.function].name)
             }
             Value::Instance(instance) => {

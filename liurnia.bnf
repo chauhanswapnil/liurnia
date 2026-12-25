@@ -33,7 +33,8 @@
 <parameter> ::= <identifier> [ ":" <type_annotation> ] [ "=" <expr> ]
 
 ; Calling a struct creates one, with a value for each field in order: Point(1, 2)
-<struct_decl> ::= "struct" <identifier> "{" { <struct_field> } "}"
+; A function inside a struct is a method: p.area() runs it with "this" set to p.
+<struct_decl> ::= "struct" <identifier> "{" { <struct_field> | <function_decl> } "}"
 <struct_field> ::= <identifier> [ ":" <type_annotation> ] [ "=" <expr> ] ";"
 
 ; An identifier names a struct.
@@ -90,7 +91,7 @@
 <call> ::= <primary> { "(" [ <arguments> ] ")" | "." <identifier> }
 <arguments> ::= <expr> { "," <expr> }
 
-; "this" parses, but the type checker rejects it until structs have methods.
+; "this" only has a meaning inside a method.
 <primary> ::= <number_literal>
             | <string_literal>
             | "true"

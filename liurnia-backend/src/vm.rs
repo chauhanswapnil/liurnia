@@ -1,6 +1,7 @@
 use crate::chunk::{Bytecode, Capture, Constant, Function, OpCode, RuntimeType};
 use crate::value::{Cell, Closure, Instance, Value};
 use liurnia_frontend::position::{Diagnostic, SourceError, Span};
+use liurnia_frontend::typed::wrong_count;
 use std::cell::RefCell;
 use std::fmt::Display;
 use std::io::{self, Write};
@@ -74,6 +75,7 @@ impl Vm {
             closure: Rc::new(Closure {
                 function: entry,
                 captured: Vec::new(),
+                methods: Vec::new(),
             }),
             offset: 0,
             base: 0,
@@ -199,20 +201,28 @@ impl Vm {
                 let index = function.read_operand(&mut frame.offset) as usize;
                 let _old = frame.closure.captured[index].replace(self.top().clone());
             }
-            OpCode::Closure => {
+            OpCode::Closure | OpCode::Constructor => {
                 let index = function.read_operand(&mut frame.offset) as usize;
+                let count = match op {
+                    OpCode::Constructor => function.read_operand(&mut frame.offset) as usize,
+                    _ => 0,
+                };
+                let methods = self.stack.split_off(self.stack.len() - count);
+                let methods = methods.into_iter().map(|method| match method {
+                    Value::Function(closure) => closure,
+                    _ => unreachable!("the compiler creates the methods first"),
+                });
                 let captures = &bytecode.functions[index].captures;
-                let captured = captures
-                    .iter()
-                    .map(|capture| match capture {
-                        Capture::Local(slot) => self.cell(frame.base + *slot as usize).clone(),
-                        Capture::Outer(index) => frame.closure.captured[*index as usize].clone(),
-                    })
-                    .collect();
-                self.stack.push(Value::Function(Rc::new(Closure {
+                let captured = captures.iter().map(|capture| match capture {
+                    Capture::Local(slot) => self.cell(frame.base + *slot as usize).clone(),
+                    Capture::Outer(index) => frame.closure.captured[*index as usize].clone(),
+                });
+                let closure = Closure {
                     function: index,
-                    captured,
-                })));
+                    captured: captured.collect(),
+                    methods: methods.collect(),
+                };
+                self.stack.push(Value::Function(Rc::new(closure)));
             }
             OpCode::Call => {
                 let count = function.read_operand(&mut frame.offset) as usize;
@@ -256,21 +266,33 @@ impl Vm {
                 let fields = self.stack.split_off(self.stack.len() - count);
                 self.stack.push(Value::Instance(Rc::new(Instance {
                     id,
+                    constructor: frame.closure.clone(),
                     fields: RefCell::new(fields),
                 })));
             }
             OpCode::GetField => {
                 let name = function.read_operand(&mut frame.offset) as usize;
                 let object = self.pop();
-                let (instance, index) = field(&object, &function.constants[name], bytecode)?;
-                let value = instance.fields.borrow()[index].clone();
+                let value = match member(&object, &function.constants[name], bytecode)? {
+                    Member::Field(instance, index) => instance.fields.borrow()[index].clone(),
+                    Member::Method(instance, index) => {
+                        let method = instance.constructor.methods[index].clone();
+                        Value::Method(instance.clone(), method)
+                    }
+                };
                 self.stack.push(value);
             }
             OpCode::SetField => {
                 let name = function.read_operand(&mut frame.offset) as usize;
                 let value = self.pop();
                 let object = self.pop();
-                let (instance, index) = field(&object, &function.constants[name], bytecode)?;
+                let name = &function.constants[name];
+                let Member::Field(instance, index) = member(&object, name, bytecode)? else {
+                    let Constant::String(name) = name else {
+                        unreachable!("a member was found by this name");
+                    };
+                    return Err(format!("{} cannot be given a new value", name).into());
+                };
                 let wanted = bytecode.structs[instance.id as usize].fields[index].1;
                 check(&value, wanted, bytecode)?;
                 let _old =
@@ -283,15 +305,22 @@ impl Vm {
 
     fn call(&mut self, bytecode: &Bytecode, count: usize) -> Result<Frame, Failure> {
         let base = self.stack.len() - count;
-        let closure = match &self.stack[base - 1] {
-            Value::Function(closure) => closure.clone(),
+        let (closure, this) = match &self.stack[base - 1] {
+            Value::Function(closure) => (closure.clone(), None),
+            Value::Method(instance, closure) => (closure.clone(), Some(instance.clone())),
             other => {
                 return Err(format!("{} cannot be called", other.type_name(bytecode)).into());
             }
         };
         let function = &bytecode.functions[closure.function];
-        if let Some(message) = wrong_count(function, count) {
+        // The program does not see `this` as an argument, so it is not counted.
+        let hidden = usize::from(this.is_some());
+        let required = function.required as usize - hidden;
+        if let Some(message) = wrong_count(required, function.parameters.len() - hidden, count) {
             return Err(message.into());
+        }
+        if let Some(instance) = this {
+            self.stack.insert(base, Value::Instance(instance));
         }
         for (argument, wanted) in self.stack[base..].iter().zip(&function.parameters) {
             check(argument, *wanted, bytecode)?;
@@ -394,18 +423,26 @@ fn check(value: &Value, wanted: RuntimeType, bytecode: &Bytecode) -> Result<(), 
     Err(wrong_type(name, value, bytecode))
 }
 
-fn field<'a>(
+enum Member<'a> {
+    Field(&'a Rc<Instance>, usize),
+    Method(&'a Rc<Instance>, usize),
+}
+
+fn member<'a>(
     object: &'a Value,
     name: &Constant,
     bytecode: &Bytecode,
-) -> Result<(&'a Instance, usize), String> {
+) -> Result<Member<'a>, String> {
     let Constant::String(name) = name else {
         unreachable!("the compiler stores field names as strings");
     };
     if let Value::Instance(instance) = object {
-        let fields = &bytecode.structs[instance.id as usize].fields;
-        if let Some(index) = fields.iter().position(|(field, _)| field == name) {
-            return Ok((instance, index));
+        let details = &bytecode.structs[instance.id as usize];
+        if let Some(index) = details.fields.iter().position(|(field, _)| field == name) {
+            return Ok(Member::Field(instance, index));
+        }
+        if let Some(index) = details.methods.iter().position(|method| method == name) {
+            return Ok(Member::Method(instance, index));
         }
     }
     Err(format!(
@@ -417,14 +454,6 @@ fn field<'a>(
 
 fn wrong_type(wanted: &str, found: &Value, bytecode: &Bytecode) -> String {
     format!("Expected {} got {}", wanted, found.type_name(bytecode))
-}
-
-fn wrong_count(function: &Function, given: usize) -> Option<String> {
-    liurnia_frontend::typed::wrong_count(
-        function.required as usize,
-        function.parameters.len(),
-        given,
-    )
 }
 
 #[cfg(test)]
@@ -568,6 +597,51 @@ mod tests {
     }
 
     #[test]
+    fn methods_use_the_struct_they_are_called_on() {
+        let source = "struct Point { x: number; y: number = 2;
+                fun area() -> number return this.x * this.y;
+                fun grow(by = 1) -> Point { this.x = this.x + by; return this; }
+                fun twice() -> number return this.area() + this.area();
+            }
+            var p = Point(3); print(p.area()); print(p.grow().grow(5).x); print(p.twice());
+            print(Point(1).area()); var a: any = p; print(a.area()); print(p); print(p.area);";
+        assert_eq!(
+            run(source),
+            vec![
+                "6",
+                "9",
+                "36",
+                "2",
+                "18",
+                "Point { x: 9, y: 2 }",
+                "<fun area>"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_method_can_be_kept_and_called_later() {
+        let source = "struct C { n = 0; fun add() { this.n = this.n + 1; return this.n; } }
+            var c = C(); var add = c.add; add(); c = C(10); print(add()); print(c.n);
+            print(c.add == c.add); print(c.add == add);
+            struct Holder { f; } fun five() return 5; print(Holder(five).f());";
+        assert_eq!(run(source), vec!["2", "10", "true", "false", "5"]);
+    }
+
+    #[test]
+    fn methods_reach_outer_variables_and_inner_functions_reach_this() {
+        let source = "fun make(start) {
+                struct S { v = start;
+                    fun total(n) { fun inner() { return this.v + n + start; } return inner; }
+                    fun copy() { return S(this.v + 1); }
+                }
+                return S();
+            }
+            var a = make(1); var b = make(10); print(a.total(100)()); print(b.copy().total(0)());";
+        assert_eq!(run(source), vec!["102", "21"]);
+    }
+
+    #[test]
     fn values_of_type_any_are_checked_while_running() {
         for (source, error) in [
             (
@@ -610,6 +684,18 @@ mod tests {
             (
                 "struct P { x: number; } struct Q {} var q: any = Q(); var p: P = q;",
                 "1:66: error: Expected P got Q",
+            ),
+            (
+                "struct P { fun m(a, b = 1) {} } var p: any = P(); p.m();",
+                "1:51: error: Expected 1 to 2 arguments got 0",
+            ),
+            (
+                "struct P { fun m() {} } var p: any = P(); p.m = 1;",
+                "1:43: error: m cannot be given a new value",
+            ),
+            (
+                "struct P { fun m(a: bool) {} } var p: any = P(); p.m(1);",
+                "1:50: error: Expected bool got number",
             ),
             (
                 "struct P { x: number; } var p: P; p.x;",

@@ -1,4 +1,6 @@
-use crate::ast::{Expr, Parameter, Program, Stmt, StructField, TypeAnnotation, UseStatement};
+use crate::ast::{
+    Expr, Method, Parameter, Program, Stmt, StructField, TypeAnnotation, UseStatement,
+};
 use crate::common::{expect_identifier, expect_string};
 use crate::parser::Parser;
 use crate::position::{Span, WithSpan};
@@ -82,7 +84,12 @@ fn parse_struct_declaration(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
     let struct_name = expect_identifier(parser)?;
     parser.expect(TokenKind::LeftBrace)?;
     let mut var_declarations: Vec<WithSpan<StructField>> = Vec::new();
+    let mut methods = Vec::new();
     while !parser.check(TokenKind::RightBrace) {
+        if parser.check(TokenKind::Fun) {
+            methods.push(parse_function(parser)?);
+            continue;
+        }
         let var_identifier = expect_identifier(parser)?;
         let mut type_annotation = None;
         if parser.optionally(TokenKind::Colon)? {
@@ -105,31 +112,44 @@ fn parse_struct_declaration(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
     }
     let end_token = parser.expect(TokenKind::RightBrace)?;
     Ok(WithSpan {
-        value: Stmt::Struct(struct_name, var_declarations),
+        value: Stmt::Struct(struct_name, var_declarations, methods),
         span: Span::union_span(begin_token.span, end_token.span),
     })
 }
 
 fn parse_fun_declaration(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
-    let fun_keyword = parser.expect(TokenKind::Fun)?;
-    let fun_name = expect_identifier(parser)?;
-    let parameters = parse_parameters(parser)?;
-    let mut return_type = None;
-    if parser.optionally(TokenKind::Minus)? {
-        let _ = parser.expect(TokenKind::Greater)?;
-        return_type = Some(parse_type_annotation(parser)?);
-    }
-    let function_body = parse_statement(parser)?;
-    let end_span = function_body.span;
+    let begin_span = parser.peek_token().span;
+    let function = parse_function(parser)?;
+    let span = Span::union_span(begin_span, function.body.span);
+    let Method {
+        name,
+        parameters,
+        returns,
+        body,
+    } = function;
     Ok(WithSpan::new(
-        Stmt::Function(
-            fun_name.clone(),
-            parameters,
-            return_type,
-            Box::new(function_body),
-        ),
-        Span::union_span(fun_keyword.span, end_span),
+        Stmt::Function(name, parameters, returns, body),
+        span,
     ))
+}
+
+// Functions and methods are written the same way.
+fn parse_function(parser: &mut Parser) -> Result<Method, ()> {
+    parser.expect(TokenKind::Fun)?;
+    let name = expect_identifier(parser)?;
+    let parameters = parse_parameters(parser)?;
+    let mut returns = None;
+    if parser.optionally(TokenKind::Minus)? {
+        parser.expect(TokenKind::Greater)?;
+        returns = Some(parse_type_annotation(parser)?);
+    }
+    let body = Box::new(parse_statement(parser)?);
+    Ok(Method {
+        name,
+        parameters,
+        returns,
+        body,
+    })
 }
 
 fn parse_parameters(parser: &mut Parser) -> Result<WithSpan<Vec<Parameter>>, ()> {
@@ -374,6 +394,18 @@ mod tests {
             panic!("expected a print statement");
         };
         assert!(matches!(expr.value, Expr::Binary(..)));
+    }
+
+    #[test]
+    fn test_struct_fields_and_methods_can_be_mixed() {
+        let source = "struct P { x; fun a() { b; } y = 1; fun c(d) -> bool return true; }";
+        let Stmt::Struct(_, fields, methods) = parse_one(source).value else {
+            panic!("expected a struct");
+        };
+        let fields: Vec<_> = fields.iter().map(|f| f.value.name.value.as_str()).collect();
+        let methods: Vec<_> = methods.iter().map(|m| m.name.value.as_str()).collect();
+        assert_eq!(fields, vec!["x", "y"]);
+        assert_eq!(methods, vec!["a", "c"]);
     }
 
     #[test]

@@ -15,6 +15,7 @@ impl Bytecode {
                 writer.string(name);
                 writer.number(field_type.encode() as usize);
             });
+            writer.list(&details.methods, |writer, name| writer.string(name));
         });
         writer.list(&self.functions, |writer, function| {
             writer.string(&function.name);
@@ -64,6 +65,7 @@ impl Bytecode {
                     fields: reader.list(|reader| {
                         Some((Rc::from(reader.string()?), reader.runtime_type()?))
                     })?,
+                    methods: reader.list(|reader| reader.string().map(Rc::from))?,
                 })
             })?,
             functions: reader.list(|reader| {

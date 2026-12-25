@@ -25,7 +25,11 @@ pub enum Stmt {
         Option<WithSpan<TypeAnnotation>>,
         Box<WithSpan<Stmt>>,
     ),
-    Struct(WithSpan<Identifier>, Vec<WithSpan<StructField>>),
+    Struct(
+        WithSpan<Identifier>,
+        Vec<WithSpan<StructField>>,
+        Vec<Method>,
+    ),
     ExpressionStatement(Box<WithSpan<Expr>>),
     IfStatement(
         Box<WithSpan<Expr>>,
@@ -36,6 +40,14 @@ pub enum Stmt {
     PrintStatement(Box<WithSpan<Expr>>),
     ReturnStatement(Option<Box<WithSpan<Expr>>>),
     Block(Vec<WithSpan<Stmt>>),
+}
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct Method {
+    pub name: WithSpan<Identifier>,
+    pub parameters: WithSpan<Vec<Parameter>>,
+    pub returns: Option<WithSpan<TypeAnnotation>>,
+    pub body: Box<WithSpan<Stmt>>,
 }
 
 #[derive(Debug, PartialEq, Clone)]

@@ -33,6 +33,8 @@ pub struct Signature {
 pub struct StructInfo {
     pub name: String,
     pub fields: Vec<(String, Type)>,
+    /// Signatures without `this`.
+    pub methods: Vec<(String, Rc<Signature>)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,9 +68,12 @@ pub struct Block {
 pub struct Function {
     pub name: String,
     pub span: Span,
+    /// The first parameter of a method is `this`.
     pub parameters: Vec<Parameter>,
     pub signature: Rc<Signature>,
     pub body: Box<Stmt>,
+    /// The methods, if this function creates a struct.
+    pub methods: Vec<Function>,
 }
 
 #[derive(Debug)]

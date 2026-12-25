@@ -61,6 +61,8 @@ op_codes! {
     SetCaptured,
     /// Function index.
     Closure,
+    /// Function index, then number of methods. Takes the methods off the stack.
+    Constructor,
     /// Number of arguments.
     Call,
     Return,
@@ -74,7 +76,7 @@ op_codes! {
     JumpIfGiven,
     /// Encoded type.
     Check,
-    /// Struct index. Takes one value per field.
+    /// Struct index. Takes one value per field. Only runs in a constructor.
     NewStruct,
     /// Constant index of the field name.
     GetField,
@@ -192,6 +194,8 @@ impl Function {
 pub struct Struct {
     pub name: String,
     pub fields: Vec<(Rc<str>, RuntimeType)>,
+    /// In the same order as the methods of the constructor.
+    pub methods: Vec<Rc<str>>,
 }
 
 /// A compiled program.
@@ -225,6 +229,11 @@ impl Display for Bytecode {
                     OpCode::Closure => {
                         let index = function.read_operand(&mut offset) as usize;
                         write!(f, " {}", self.functions[index].name)?;
+                    }
+                    OpCode::Constructor => {
+                        let index = function.read_operand(&mut offset) as usize;
+                        let count = function.read_operand(&mut offset);
+                        write!(f, " {} {}", self.functions[index].name, count)?;
                     }
                     OpCode::NewStruct => {
                         let index = function.read_operand(&mut offset) as usize;

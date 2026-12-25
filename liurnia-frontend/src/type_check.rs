@@ -111,11 +111,12 @@ impl Checker {
         // Names of structs and functions come first, so they can refer to each other.
         let mut structs = Vec::new();
         for statement in statements {
-            if let ast::Stmt::Struct(name, fields) = &statement.value {
+            if let ast::Stmt::Struct(name, fields, methods) = &statement.value {
                 let id = self.structs.len();
                 self.structs.push(StructInfo {
                     name: name.value.clone(),
                     fields: Vec::new(),
+                    methods: Vec::new(),
                 });
                 let variable = self.new_variable();
                 let signature = Rc::new(Signature {
@@ -124,17 +125,27 @@ impl Checker {
                     returns: Type::Struct(id),
                 });
                 self.declare(name, Symbol::Struct(variable, id, signature));
-                structs.push((name, fields, variable, id));
+                structs.push((name, fields, methods, variable, id));
             }
         }
         let mut constructors = Vec::new();
-        for (name, fields, variable, id) in structs {
+        for (name, fields, methods, variable, id) in structs {
             let signature = self.struct_signature(id, fields);
             self.scope().names.insert(
                 name.value.clone(),
                 Symbol::Struct(variable, id, signature.clone()),
             );
-            constructors.push((name, fields, variable, id, signature));
+            for method in methods {
+                if self.structs[id].has_member(&method.name.value) {
+                    let message = format!("{} is already defined", method.name.value);
+                    self.error(message, method.name.span);
+                }
+                let signature = self.function_signature(&method.parameters.value, &method.returns);
+                self.structs[id]
+                    .methods
+                    .push((method.name.value.clone(), signature));
+            }
+            constructors.push((name, fields, methods, variable, id, signature));
         }
         let mut functions = Vec::new();
         for statement in statements {
@@ -159,18 +170,22 @@ impl Checker {
 
         // Function bodies come last, so they can use every variable of the block.
         let mut checked = Vec::new();
-        for (name, fields, variable, id, signature) in constructors {
+        for (name, fields, methods, variable, id, signature) in constructors {
             let parameters: Vec<_> = fields
                 .iter()
                 .map(|field| (&field.value.name, field.value.value.as_deref()))
                 .collect();
-            let function = self.function(name, &parameters, signature, |_, variables| {
+            let mut function = self.function(name, &parameters, signature, |_, variables| {
                 let values = variables
                     .iter()
                     .map(|variable| expr(ExprKind::Variable(*variable), name.span))
                     .collect();
                 Stmt::Return(Some(expr(ExprKind::New(id, values), name.span)))
             });
+            for (index, method) in methods.iter().enumerate() {
+                let signature = self.structs[id].methods[index].1.clone();
+                function.methods.push(self.method(id, method, &signature));
+            }
             checked.push((variable, function));
         }
         for (name, parameters, body, variable, signature) in functions {
@@ -178,16 +193,7 @@ impl Checker {
                 .iter()
                 .map(|parameter| (&parameter.name, parameter.value.as_deref()))
                 .collect();
-            let function = self.function(name, &parameters, signature.clone(), |checker, _| {
-                checker.statement(body)
-            });
-            if signature.returns != Type::Any && !always_returns(&function.body) {
-                let returns = self.type_name(&signature.returns);
-                self.error(
-                    format!("{} must return {} on every path", name.value, returns),
-                    name.span,
-                );
-            }
+            let function = self.declared_function(name, &parameters, signature, body);
             checked.push((variable, function));
         }
 
@@ -245,6 +251,43 @@ impl Checker {
         })
     }
 
+    /// A method is a function that gets the struct as its first parameter.
+    fn method(&mut self, id: StructId, method: &ast::Method, signature: &Signature) -> Function {
+        let this = WithSpan::new("this".to_string(), method.name.span);
+        let mut parameters = vec![(&this, None)];
+        for parameter in &method.parameters.value {
+            parameters.push((&parameter.name, parameter.value.as_deref()));
+        }
+        let mut types = vec![Type::Struct(id)];
+        types.extend(signature.parameters.iter().cloned());
+        let signature = Rc::new(Signature {
+            parameters: types,
+            required: signature.required + 1,
+            returns: signature.returns.clone(),
+        });
+        self.declared_function(&method.name, &parameters, signature, &method.body)
+    }
+
+    fn declared_function(
+        &mut self,
+        name: &WithSpan<Identifier>,
+        parameters: &[(&WithSpan<Identifier>, Option<&WithSpan<ast::Expr>>)],
+        signature: Rc<Signature>,
+        body: &WithSpan<ast::Stmt>,
+    ) -> Function {
+        let function = self.function(name, parameters, signature.clone(), |checker, _| {
+            checker.statement(body)
+        });
+        if signature.returns != Type::Any && !always_returns(&function.body) {
+            let returns = self.type_name(&signature.returns);
+            self.error(
+                format!("{} must return {} on every path", name.value, returns),
+                name.span,
+            );
+        }
+        function
+    }
+
     fn function(
         &mut self,
         name: &WithSpan<Identifier>,
@@ -277,6 +320,7 @@ impl Checker {
             parameters: checked,
             signature,
             body,
+            methods: Vec::new(),
         }
     }
 
@@ -358,10 +402,12 @@ impl Checker {
             ast::Expr::BooleanLiteral(value) => (ExprKind::Bool(*value), Type::Bool),
             ast::Expr::NilLiteral => (ExprKind::Nil, Type::Nil),
             ast::Expr::This => {
-                self.error(
-                    "\"this\" has no meaning yet, because structs have no methods".to_string(),
-                    source.span,
-                );
+                let name = "this".to_string();
+                if self.scopes.iter().any(|s| s.names.contains_key(&name)) {
+                    let this = ast::Expr::Variable(WithSpan::new(name, source.span));
+                    return self.expression(&WithSpan::new(this, source.span));
+                }
+                self.error("\"this\" only works in a method".to_string(), source.span);
                 (ExprKind::Nil, Type::Any)
             }
             ast::Expr::Grouping(inner) => return self.expression(inner),
@@ -396,10 +442,7 @@ impl Checker {
                 }
                 symbol => {
                     if symbol.is_some() {
-                        self.error(
-                            format!("{} cannot be given a new value", name.value),
-                            name.span,
-                        );
+                        self.error(cannot_replace(&name.value), name.span);
                     }
                     self.expression(value);
                     (ExprKind::Nil, Type::Any)
@@ -408,12 +451,21 @@ impl Checker {
             ast::Expr::Call(callee, arguments) => self.call(callee, arguments, source.span),
             ast::Expr::Get(object, name) => {
                 let object = self.expression(object);
-                let found = self.field(&object.1, name);
+                let found = match self.method_signature(&object.1, &name.value) {
+                    Some(signature) => Type::Function(signature),
+                    None => self.field(&object.1, name),
+                };
                 (ExprKind::Get(Box::new(object.0), name.value.clone()), found)
             }
             ast::Expr::Set(object, name, value) => {
                 let object = self.expression(object);
-                let wanted = self.field(&object.1, name);
+                let wanted = match self.method_signature(&object.1, &name.value) {
+                    Some(_) => {
+                        self.error(cannot_replace(&name.value), name.span);
+                        Type::Any
+                    }
+                    None => self.field(&object.1, name),
+                };
                 let value = self.expect(value, &wanted);
                 (
                     ExprKind::Set(Box::new(object.0), name.value.clone(), Box::new(value)),
@@ -516,6 +568,19 @@ impl Checker {
             );
             Type::Any
         })
+    }
+
+    fn method_signature(&self, object: &Type, name: &str) -> Option<Rc<Signature>> {
+        let Type::Struct(id) = object else {
+            return None;
+        };
+        // A method with the name of a field is an error, and the field is used.
+        if self.field_type(*id, name).is_some() {
+            return None;
+        }
+        let mut methods = self.structs[*id].methods.iter();
+        let (_, signature) = methods.find(|(method, _)| method == name)?;
+        Some(signature.clone())
     }
 
     fn field_type(&self, id: StructId, name: &str) -> Option<Type> {
@@ -663,6 +728,17 @@ impl Checker {
     }
 }
 
+impl StructInfo {
+    fn has_member(&self, name: &str) -> bool {
+        self.fields.iter().any(|(field, _)| field == name)
+            || self.methods.iter().any(|(method, _)| method == name)
+    }
+}
+
+fn cannot_replace(name: &str) -> String {
+    format!("{} cannot be given a new value", name)
+}
+
 fn expr(kind: ExprKind, span: Span) -> Expr {
     Expr { kind, span }
 }
@@ -783,9 +859,33 @@ mod tests {
                 "4:7: error: Expected number got string",
                 "5:3: error: number has no field x",
                 "6:3: error: function has no field x",
-                "7:1: error: \"this\" has no meaning yet, because structs have no methods",
+                "7:1: error: \"this\" only works in a method",
                 "8:8: error: p is not a type",
                 "1:23: error: x is already defined",
+            ]
+        );
+    }
+
+    #[test]
+    fn checks_methods() {
+        assert_eq!(
+            errors(
+                "struct P { x: number; fun add(n: number) -> number return this.x + n;\n\
+                 fun x() {} fun add() {} fun bad() -> bool { this.y; } }\n\
+                 var p = P(1);\np.add();\np.add(\"a\");\np.add = 1;\nvar s: string = p.add(1);\n\
+                 p.none();\nP.add(1);"
+            ),
+            vec![
+                "2:5: error: x is already defined",
+                "2:16: error: add is already defined",
+                "4:1: error: Expected 1 argument got 0",
+                "5:7: error: Expected number got string",
+                "6:3: error: add cannot be given a new value",
+                "7:17: error: Expected string got number",
+                "8:3: error: P has no field none",
+                "9:3: error: function has no field add",
+                "2:50: error: P has no field y",
+                "2:29: error: bad must return bool on every path",
             ]
         );
     }

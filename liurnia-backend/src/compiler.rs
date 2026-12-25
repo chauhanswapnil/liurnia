@@ -23,9 +23,11 @@ pub fn compile(
             let field_type = runtime_type(field_type).unwrap_or(RuntimeType::Any);
             (Rc::from(name.as_str()), field_type)
         });
+        let methods = info.methods.iter();
         bytecode.structs.push(Struct {
             name: info.name.clone(),
             fields: fields.collect(),
+            methods: methods.map(|(name, _)| Rc::from(name.as_str())).collect(),
         });
     }
     for module in modules {
@@ -127,6 +129,10 @@ impl Compiler<'_> {
     }
 
     fn function(&mut self, source: &typed::Function) {
+        for method in &source.methods {
+            self.at(method.span);
+            self.function(method);
+        }
         let parameters = source.signature.parameters.iter();
         let parameters = parameters
             .map(|parameter| {
@@ -157,7 +163,13 @@ impl Compiler<'_> {
         self.statement(&source.body);
         let index = self.end();
         let index = self.index(index);
-        self.op_with(OpCode::Closure, index);
+        if source.methods.is_empty() {
+            self.op_with(OpCode::Closure, index);
+        } else {
+            let count = self.index(source.methods.len());
+            self.op_with(OpCode::Constructor, index);
+            self.current().function.code.extend(count.to_le_bytes());
+        }
     }
 
     fn statement(&mut self, statement: &Stmt) {
