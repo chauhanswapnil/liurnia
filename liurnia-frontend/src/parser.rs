@@ -1,11 +1,6 @@
 use crate::position::{Diagnostic, Span};
 use crate::token::{Token, TokenKind, TokenType};
 
-static EOF_TOKEN: Token = Token {
-    token_type: TokenType::Eof,
-    span: Span::empty(),
-};
-
 pub struct Parser<'a> {
     tokens: &'a [Token],
     cursor: usize,
@@ -21,12 +16,30 @@ impl<'a> Parser<'a> {
         }
     }
 
-    pub fn peek_token(&self) -> &'a Token {
-        self.tokens.get(self.cursor).unwrap_or(&EOF_TOKEN)
+    // Placed right after the last token, so errors at the end of the file point there.
+    fn eof_token(&self) -> Token {
+        let span = match self.tokens.last() {
+            Some(last) => Span::new_unchecked(last.span.end, last.span.end),
+            None => Span::empty(),
+        };
+        Token {
+            token_type: TokenType::Eof,
+            span,
+        }
+    }
+
+    pub fn peek_token(&self) -> Token {
+        self.tokens
+            .get(self.cursor)
+            .cloned()
+            .unwrap_or_else(|| self.eof_token())
     }
 
     pub fn peek(&self) -> TokenKind {
-        (&self.peek_token().token_type).into()
+        match self.tokens.get(self.cursor) {
+            Some(token) => (&token.token_type).into(),
+            None => TokenKind::Eof,
+        }
     }
 
     pub fn check(&self, match_token: TokenKind) -> bool {
@@ -34,17 +47,15 @@ impl<'a> Parser<'a> {
         token == match_token
     }
 
-    pub fn advance(&mut self) -> &'a Token {
-        let token = self.tokens.get(self.cursor);
-        if let Some(token) = token {
+    pub fn advance(&mut self) -> Token {
+        let token = self.peek_token();
+        if !self.is_eof() {
             self.cursor += 1;
-            token
-        } else {
-            &EOF_TOKEN
         }
+        token
     }
 
-    pub fn expect(&mut self, expected: TokenKind) -> Result<&'a Token, ()> {
+    pub fn expect(&mut self, expected: TokenKind) -> Result<Token, ()> {
         let token = self.advance();
         if TokenKind::from(&token.token_type) == expected {
             Ok(token)
@@ -80,5 +91,33 @@ impl<'a> Parser<'a> {
             message: message.to_string(),
             span,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Parser;
+    use crate::position::Span;
+    use crate::token::TokenKind;
+    use crate::tokenizer::tokenize_with_context;
+
+    #[test]
+    fn test_eof_error_points_after_last_token() {
+        let tokens = tokenize_with_context("a\n  b\n\n");
+        let mut parser = Parser::new(&tokens);
+        parser.advance();
+        parser.advance();
+        assert!(parser.expect(TokenKind::Semicolon).is_err());
+        assert_eq!(
+            parser.diagnostics()[0].span,
+            Span::easy_span_create((2, 3), (2, 3))
+        );
+    }
+
+    #[test]
+    fn test_eof_in_empty_input() {
+        let parser = Parser::new(&[]);
+        assert!(parser.is_eof());
+        assert_eq!(parser.peek_token().span, Span::empty());
     }
 }

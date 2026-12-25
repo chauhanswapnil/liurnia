@@ -126,7 +126,7 @@ impl<'a> Lexer<'a> {
                     _ => Some(TokenType::StringLiteral(string)),
                 }
             }
-            x if x.is_numeric() => self.number(x),
+            x if x.is_ascii_digit() => self.number(x),
             x if x.is_ascii_alphabetic() || x == '_' => self.identifier(x),
             '.' => Some(TokenType::Dot),
             '(' => Some(TokenType::LeftParen),
@@ -202,14 +202,16 @@ impl<'a> Lexer<'a> {
         number.push(x);
         let num: String = self
             .scanner
-            .consume_while(|a| a.is_numeric())
+            .consume_while(|a| a.is_ascii_digit())
             .into_iter()
             .collect();
         number.push_str(num.as_str());
-        if self.scanner.peek() == Some(&'.') && self.scanner.consume_if_next(|ch| ch.is_numeric()) {
+        if self.scanner.peek() == Some(&'.')
+            && self.scanner.consume_if_next(|ch| ch.is_ascii_digit())
+        {
             let num2: String = self
                 .scanner
-                .consume_while(|a| a.is_numeric())
+                .consume_while(|a| a.is_ascii_digit())
                 .into_iter()
                 .collect();
             number.push('.');
@@ -324,6 +326,23 @@ mod tests {
         assert_eq!(tokenize("use"), vec![TokenType::Use]);
         assert_eq!(tokenize("["), vec![TokenType::LeftBracket]);
         assert_eq!(tokenize("]"), vec![TokenType::RightBracket]);
+    }
+
+    #[test]
+    fn test_non_ascii_digits_are_unknown() {
+        assert_eq!(tokenize("½"), vec![TokenType::Unknown('½')]);
+        assert_eq!(
+            tokenize("1²"),
+            vec![TokenType::NumberLiteral(1.0), TokenType::Unknown('²')]
+        );
+        assert_eq!(
+            tokenize("1.٣"),
+            vec![
+                TokenType::NumberLiteral(1.0),
+                TokenType::Dot,
+                TokenType::Unknown('٣')
+            ]
+        );
     }
 
     #[test]

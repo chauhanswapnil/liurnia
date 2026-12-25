@@ -44,15 +44,11 @@ impl Span {
     }
 
     pub fn union_span(a: Self, b: Self) -> Self {
-        let start = LineColumn {
-            line: std::cmp::min(a.start.line, b.start.line),
-            column: std::cmp::min(a.start.column, b.start.column),
-        };
-        let end = LineColumn {
-            line: std::cmp::max(a.end.line, b.end.line),
-            column: std::cmp::max(a.end.column, b.end.column),
-        };
-        Span { start, end }
+        // LineColumn orders by line first, then column.
+        Span {
+            start: a.start.min(b.start),
+            end: a.end.max(b.end),
+        }
     }
 
     pub fn union<A, B>(a: &WithSpan<A>, b: &WithSpan<B>) -> Self {
@@ -129,4 +125,18 @@ impl<T> WithSpan<T> {
 pub struct Diagnostic {
     pub span: Span,
     pub message: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Span;
+
+    #[test]
+    fn test_union_span_across_lines() {
+        let first = Span::easy_span_create((1, 4), (1, 30));
+        let last = Span::easy_span_create((3, 0), (3, 1));
+        let expected = Span::easy_span_create((1, 4), (3, 1));
+        assert_eq!(Span::union_span(first, last), expected);
+        assert_eq!(Span::union_span(last, first), expected);
+    }
 }
