@@ -1,76 +1,120 @@
-<program> ::= <use_statements> <statements>
+; Liurnia grammar. It describes what the parser in liurnia-frontend accepts.
+;
+; Notation:
+;   <name>     a rule              "text"    literal source text
+;   a | b      a or b              ( a )     grouping
+;   [ a ]      optional            { a }     zero or more
+;   ; text     a comment           ? text ?  described in words
 
-<use_statements> ::= <use_statement> | <use_statement> <use_statements>
-<use_statement> ::= "use" <identifier> "from" <string> ";"
+; ---------------------------------------------------------------------------
+; Program
+; ---------------------------------------------------------------------------
 
-<statements> ::= <stmt> | <stmt> <statements>
+<program> ::= { <use_statement> } { <declaration> }
 
-<stmt> ::= <variable_decl>
-         | <function_decl>
-         | <struct_decl>
-         | <expression_stmt>
-         | <if_stmt>
-         | <while_stmt>
-         | <return_stmt>
-         | <block_stmt>
+; Imports can only appear at the start of the file.
+<use_statement> ::= "use" <identifier> "from" <string_literal> ";"
 
-<variable_decl> ::= "var" <identifier> ":" <type_annotation> ["=" <expr>] ";"
-<function_decl> ::= "fn" <identifier> "(" [<parameters>] ")" <stmt>
-<struct_decl> ::= "struct" <identifier> "{" <struct_fields> "}"
+; ---------------------------------------------------------------------------
+; Declarations
+; ---------------------------------------------------------------------------
+
+<declaration> ::= <variable_decl>
+                | <function_decl>
+                | <struct_decl>
+                | <statement>
+
+<variable_decl> ::= "var" <identifier> [ ":" <type_annotation> ] [ "=" <expr> ] ";"
+
+; The body can be any statement, as in: fun one() return 1;
+<function_decl> ::= "fun" <identifier> "(" [ <parameters> ] ")" [ "->" <type_annotation> ] <statement>
+<parameters> ::= <parameter> { "," <parameter> } [ "," ]
+<parameter> ::= <identifier> [ ":" <type_annotation> ] [ "=" <expr> ]
+
+<struct_decl> ::= "struct" <identifier> "{" { <struct_field> } "}"
+<struct_field> ::= <identifier> [ ":" <type_annotation> ] [ "=" <expr> ] ";"
+
+; An identifier names a struct.
+<type_annotation> ::= "number" | "string" | "bool" | "any" | <identifier>
+
+; ---------------------------------------------------------------------------
+; Statements
+; ---------------------------------------------------------------------------
+
+<statement> ::= <if_stmt>
+              | <while_stmt>
+              | <return_stmt>
+              | <block_stmt>
+              | <expression_stmt>
+
+; An "else" belongs to the nearest "if" that has none.
+; A branch is a <statement>, so a declaration there needs a block around it.
+; Parentheses around the condition are optional, because "(" <expr> ")" is an <expr>.
+; The condition takes in as much as it can, so "if (a) -b;" reads a - b as the
+; condition. Use a block there: if (a) { -b; }
+<if_stmt> ::= "if" <expr> <statement> [ "else" <statement> ]
+
+<while_stmt> ::= "while" <expr> <statement>
+
+<return_stmt> ::= "return" [ <expr> ] ";"
+<block_stmt> ::= "{" { <declaration> } "}"
 <expression_stmt> ::= <expr> ";"
-<if_stmt> ::= "if" <expr> <stmt> ["else" <stmt>]
-<while_stmt> ::= "while" <expr> <stmt>
-<return_stmt> ::= "return" [<expr>] ";"
-<block_stmt> ::= "{" <statements> "}"
 
-<struct_fields> ::= <struct_field> | <struct_field> <struct_fields>
-<struct_field> ::= <identifier> ":" <type_annotation> ["=" <expr>] ";"
+; ---------------------------------------------------------------------------
+; Expressions, from loosest to tightest binding
+; ---------------------------------------------------------------------------
 
-<parameters> ::= <parameter> | <parameter> "," <parameters>
-<parameter> ::= <identifier> ":" <type_annotation>
+<expr> ::= <assignment>
 
-<type_annotation> ::= "Number"
-                    | "String"
-                    | "Bool"
-                    | "Any"
-                    | <identifier>
+; Assignment groups to the right: a = b = c means a = (b = c).
+<assignment> ::= <assignment_target> "=" <assignment>
+               | <logical_or>
+<assignment_target> ::= <identifier>
+                      | <call> "." <identifier>
 
-<expr> ::= <binary_expr>
-         | <logical_expr>
-         | <unary_expr>
-         | <primary_expr>
-         | <assignment_expr>
-         | <call_expr>
-         | <get_expr>
-         | <set_expr>
+; Binary and logical operators group to the left: a - b - c means (a - b) - c.
+<logical_or> ::= <logical_and> { "or" <logical_and> }
+<logical_and> ::= <equality> { "and" <equality> }
+<equality> ::= <comparison> { ( "==" | "!=" ) <comparison> }
+<comparison> ::= <term> { ( "<" | "<=" | ">" | ">=" ) <term> }
+<term> ::= <factor> { ( "+" | "-" ) <factor> }
+<factor> ::= <unary> { ( "*" | "/" | "%" ) <unary> }
+<unary> ::= ( "!" | "-" ) <unary>
+          | <call>
 
-<binary_expr> ::= <expr> <binary_operator> <expr>
-<logical_expr> ::= <expr> <logical_operator> <expr>
-<unary_expr> ::= <unary_operator> <expr>
-<assignment_expr> ::= <identifier> "=" <expr>
-<call_expr> ::= <expr> "(" [<arguments>] ")"
-<get_expr> ::= <expr> "." <identifier>
-<set_expr> ::= <expr> "." <identifier> "=" <expr>
+; Function calls and field access.
+<call> ::= <primary> { "(" [ <arguments> ] ")" | "." <identifier> }
+<arguments> ::= <expr> { "," <expr> }
 
-<arguments> ::= <expr> | <expr> "," <arguments>
+<primary> ::= <number_literal>
+            | <string_literal>
+            | "true"
+            | "false"
+            | "nil"
+            | "this"
+            | <identifier>
+            | "(" <expr> ")"
 
-<primary_expr> ::= <number_literal>
-                 | <string_literal>
-                 | <boolean_literal>
-                 | "nil"
-                 | "this"
-                 | "(" <expr> ")"
+; ---------------------------------------------------------------------------
+; Tokens
+; ---------------------------------------------------------------------------
 
-<binary_operator> ::= "+" | "-" | "/" | "*" | "%" | ">" | ">=" | "<" | "<=" | "!=" | "=="
-<logical_operator> ::= "and" | "or"
-<unary_operator> ::= "!" | "-"
+; Spaces, tabs, line breaks and comments may appear between tokens.
+; A comment runs from "//" to the end of the line.
 
-<number_literal> ::= <float>
-<string_literal> ::= "\"" <string_content> "\""
-<boolean_literal> ::= "true" | "false"
+<number_literal> ::= <digit> { <digit> } [ "." <digit> { <digit> } ]
 
-<identifier> ::= <string>  ; Identifiers are typically strings but should adhere to variable naming conventions
-<string> ::= (A-Za-z_)(A-Za-z0-9_)*
-<float> ::= [0-9]+ ("." [0-9]+)?
-<string_content> ::= any valid string content
+; Strings have no escape sequences and may span lines.
+<string_literal> ::= '"' { ? any character except '"' ? } '"'
 
+; An identifier cannot be a keyword.
+<identifier> ::= ( <letter> | "_" ) { <letter> | <digit> | "_" }
+
+<letter> ::= ? A to Z or a to z ?
+<digit> ::= ? 0 to 9 ?
+
+<keyword> ::= "and" | "any" | "bool" | "else" | "false" | "from" | "fun" | "if"
+            | "nil" | "number" | "or" | "print" | "return" | "string"
+            | "struct" | "this" | "true" | "type" | "use" | "var" | "while"
+
+; The tokenizer knows "print", "type", "[", "]" and "|", but no rule uses them yet.

@@ -23,7 +23,7 @@ pub enum Stmt {
         WithSpan<Identifier>,
         WithSpan<Vec<Parameter>>,
         Option<WithSpan<TypeAnnotation>>,
-        WithSpan<Vec<WithSpan<Stmt>>>,
+        Box<WithSpan<Stmt>>,
     ),
     Struct(WithSpan<Identifier>, Vec<WithSpan<StructField>>),
     ExpressionStatement(Box<WithSpan<Expr>>),
@@ -85,6 +85,7 @@ pub enum TypeAnnotation {
     Number,
     String,
     Bool,
+    Any,
     Identifier(Identifier),
 }
 
