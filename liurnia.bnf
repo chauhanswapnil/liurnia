@@ -13,6 +13,7 @@
 <program> ::= { <use_statement> } { <declaration> }
 
 ; Imports can only appear at the start of the file.
+; The path is relative to the file that has the import.
 <use_statement> ::= "use" <identifier> "from" <string_literal> ";"
 
 ; ---------------------------------------------------------------------------
@@ -31,7 +32,10 @@
 <parameters> ::= <parameter> { "," <parameter> } [ "," ]
 <parameter> ::= <identifier> [ ":" <type_annotation> ] [ "=" <expr> ]
 
-<struct_decl> ::= "struct" <identifier> "{" { <struct_field> } "}"
+; Calling a struct creates one, with a value for each field in order: Point(1, 2)
+; A function inside a struct is a method: p.area() runs it with "this" set to p.
+; If it never uses "this", the struct itself can call it too: Point.origin()
+<struct_decl> ::= "struct" <identifier> "{" { <struct_field> | <function_decl> } "}"
 <struct_field> ::= <identifier> [ ":" <type_annotation> ] [ "=" <expr> ] ";"
 
 ; An identifier names a struct.
@@ -43,6 +47,7 @@
 
 <statement> ::= <if_stmt>
               | <while_stmt>
+              | <print_stmt>
               | <return_stmt>
               | <block_stmt>
               | <expression_stmt>
@@ -56,6 +61,7 @@
 
 <while_stmt> ::= "while" <expr> <statement>
 
+<print_stmt> ::= "print" "(" <expr> ")" ";"
 <return_stmt> ::= "return" [ <expr> ] ";"
 <block_stmt> ::= "{" { <declaration> } "}"
 <expression_stmt> ::= <expr> ";"
@@ -86,6 +92,7 @@
 <call> ::= <primary> { "(" [ <arguments> ] ")" | "." <identifier> }
 <arguments> ::= <expr> { "," <expr> }
 
+; "this" only has a meaning inside a method.
 <primary> ::= <number_literal>
             | <string_literal>
             | "true"
@@ -117,4 +124,4 @@
             | "nil" | "number" | "or" | "print" | "return" | "string"
             | "struct" | "this" | "true" | "type" | "use" | "var" | "while"
 
-; The tokenizer knows "print", "type", "[", "]" and "|", but no rule uses them yet.
+; The tokenizer knows "type", "[", "]" and "|", but no rule uses them yet.

@@ -127,6 +127,38 @@ pub struct Diagnostic {
     pub message: String,
 }
 
+/// An error and the file it is in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceError {
+    pub file: String,
+    pub position: LineColumn,
+    pub message: String,
+}
+
+impl SourceError {
+    pub fn new(file: &str, diagnostic: Diagnostic) -> Self {
+        SourceError {
+            file: file.to_string(),
+            position: diagnostic.span.start,
+            message: diagnostic.message,
+        }
+    }
+}
+
+// Columns are shown counted from 1, as editors do.
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}:{}:{}: error: {}",
+            self.file,
+            self.position.line,
+            self.position.column + 1,
+            self.message
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Span;
