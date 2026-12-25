@@ -1,7 +1,7 @@
 use crate::chunk::{Bytecode, Capture, Constant, Function, OpCode, RuntimeType};
 use crate::value::{Cell, Closure, Instance, Value};
 use liurnia_frontend::position::{Diagnostic, SourceError, Span};
-use liurnia_frontend::typed::wrong_count;
+use liurnia_frontend::typed::{needs_value, wrong_count};
 use std::cell::RefCell;
 use std::fmt::Display;
 use std::io::{self, Write};
@@ -277,8 +277,9 @@ impl Vm {
                     Member::Field(instance, index) => instance.fields.borrow()[index].clone(),
                     Member::Method(instance, index) => {
                         let method = instance.constructor.methods[index].clone();
-                        Value::Method(instance.clone(), method)
+                        Value::Method(Some(instance.clone()), method)
                     }
+                    Member::StructFunction(function) => Value::Method(None, function.clone()),
                 };
                 self.stack.push(value);
             }
@@ -307,7 +308,10 @@ impl Vm {
         let base = self.stack.len() - count;
         let (closure, this) = match &self.stack[base - 1] {
             Value::Function(closure) => (closure.clone(), None),
-            Value::Method(instance, closure) => (closure.clone(), Some(instance.clone())),
+            Value::Method(instance, closure) => {
+                let this = instance.clone().map_or(Value::Nil, Value::Instance);
+                (closure.clone(), Some(this))
+            }
             other => {
                 return Err(format!("{} cannot be called", other.type_name(bytecode)).into());
             }
@@ -319,8 +323,8 @@ impl Vm {
         if let Some(message) = wrong_count(required, function.parameters.len() - hidden, count) {
             return Err(message.into());
         }
-        if let Some(instance) = this {
-            self.stack.insert(base, Value::Instance(instance));
+        if let Some(this) = this {
+            self.stack.insert(base, this);
         }
         for (argument, wanted) in self.stack[base..].iter().zip(&function.parameters) {
             check(argument, *wanted, bytecode)?;
@@ -426,6 +430,7 @@ fn check(value: &Value, wanted: RuntimeType, bytecode: &Bytecode) -> Result<(), 
 enum Member<'a> {
     Field(&'a Rc<Instance>, usize),
     Method(&'a Rc<Instance>, usize),
+    StructFunction(&'a Rc<Closure>),
 }
 
 fn member<'a>(
@@ -443,6 +448,22 @@ fn member<'a>(
         }
         if let Some(index) = details.methods.iter().position(|method| method == name) {
             return Ok(Member::Method(instance, index));
+        }
+    }
+    // Only a function that creates a struct has methods.
+    if let Value::Function(constructor) = object {
+        if !constructor.methods.is_empty() {
+            let struct_name = &bytecode.functions[constructor.function].name;
+            let mut methods = constructor.methods.iter();
+            let found = methods.find_map(|method| {
+                let function = &bytecode.functions[method.function];
+                (*function.name == **name).then_some((method, function.uses_this))
+            });
+            return match found {
+                Some((method, false)) => Ok(Member::StructFunction(method)),
+                Some((_, true)) => Err(needs_value(name, struct_name)),
+                None => Err(format!("{} has no function {}", struct_name, name)),
+            };
         }
     }
     Err(format!(
@@ -620,6 +641,35 @@ mod tests {
     }
 
     #[test]
+    fn functions_without_this_can_be_called_on_the_struct() {
+        let source = "print(Point.add(3, 4));
+            struct Point { x: number; y: number;
+                fun add(a: number, b: number) -> number return a + b;
+                fun origin() -> Point return Point(0, 0);
+                fun moved(by) return Point(Point.add(this.x, by), this.y);
+            }
+            print(Point.origin().moved(5)); print(Point(1, 1).add(2, 3));
+            var add = Point.add; print(add(1, 1)); print(add); var P = Point; print(P.origin());
+            print(Point.add == Point.add); print(Point.add == Point.origin().add);
+            fun local(n) { struct S { fun get(m = n) { return m; } } return S.get() + S.get(1); }
+            print(local(10));";
+        assert_eq!(
+            run(source),
+            vec![
+                "7",
+                "Point { x: 5, y: 0 }",
+                "5",
+                "2",
+                "<fun add>",
+                "Point { x: 0, y: 0 }",
+                "true",
+                "false",
+                "11",
+            ]
+        );
+    }
+
+    #[test]
     fn a_method_can_be_kept_and_called_later() {
         let source = "struct C { n = 0; fun add() { this.n = this.n + 1; return this.n; } }
             var c = C(); var add = c.add; add(); c = C(10); print(add()); print(c.n);
@@ -688,6 +738,18 @@ mod tests {
             (
                 "struct P { fun m(a, b = 1) {} } var p: any = P(); p.m();",
                 "1:51: error: Expected 1 to 2 arguments got 0",
+            ),
+            (
+                "struct P { fun m() return this; } var p: any = P; p.m();",
+                "1:51: error: m uses \"this\", so it needs a P value",
+            ),
+            (
+                "struct P { fun m() {} } var p: any = P; p.n();",
+                "1:41: error: P has no function n",
+            ),
+            (
+                "struct P { fun m() {} } var p: any = P; p.m = 1;",
+                "1:41: error: m cannot be given a new value",
             ),
             (
                 "struct P { fun m() {} } var p: any = P(); p.m = 1;",

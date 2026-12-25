@@ -15,8 +15,8 @@ pub enum Value {
     Number(f64),
     String(Rc<str>),
     Function(Rc<Closure>),
-    /// A method and the instance it was read from.
-    Method(Rc<Instance>, Rc<Closure>),
+    /// A method and the instance it was read from, or None if that was the struct itself.
+    Method(Option<Rc<Instance>>, Rc<Closure>),
     Instance(Rc<Instance>),
 }
 
@@ -61,7 +61,8 @@ impl Value {
             (Value::Function(a), Value::Function(b)) => Rc::ptr_eq(a, b),
             (Value::Instance(a), Value::Instance(b)) => Rc::ptr_eq(a, b),
             (Value::Method(a, method), Value::Method(b, other)) => {
-                Rc::ptr_eq(a, b) && Rc::ptr_eq(method, other)
+                a.as_ref().map(Rc::as_ptr) == b.as_ref().map(Rc::as_ptr)
+                    && Rc::ptr_eq(method, other)
             }
             _ => false,
         }

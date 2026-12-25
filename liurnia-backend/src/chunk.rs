@@ -150,6 +150,8 @@ pub struct Function {
     pub file: Rc<str>,
     pub parameters: Vec<RuntimeType>,
     pub required: u16,
+    /// True for a method that can only be called on a value.
+    pub uses_this: bool,
     /// Room for the parameters and local variables.
     pub slots: u16,
     pub captures: Vec<Capture>,

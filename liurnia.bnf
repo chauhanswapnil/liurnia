@@ -34,6 +34,7 @@
 
 ; Calling a struct creates one, with a value for each field in order: Point(1, 2)
 ; A function inside a struct is a method: p.area() runs it with "this" set to p.
+; If it never uses "this", the struct itself can call it too: Point.origin()
 <struct_decl> ::= "struct" <identifier> "{" { <struct_field> | <function_decl> } "}"
 <struct_field> ::= <identifier> [ ":" <type_annotation> ] [ "=" <expr> ] ";"
 

@@ -27,7 +27,9 @@ pub fn compile(
         bytecode.structs.push(Struct {
             name: info.name.clone(),
             fields: fields.collect(),
-            methods: methods.map(|(name, _)| Rc::from(name.as_str())).collect(),
+            methods: methods
+                .map(|method| Rc::from(method.name.as_str()))
+                .collect(),
         });
     }
     for module in modules {
@@ -87,6 +89,7 @@ impl Compiler<'_> {
                 file: self.file.clone(),
                 parameters,
                 required,
+                uses_this: false,
                 slots: 0,
                 captures: Vec::new(),
                 code: Vec::new(),
@@ -142,6 +145,7 @@ impl Compiler<'_> {
             .collect();
         let required = self.index(source.signature.required);
         self.begin(&source.name, parameters, required);
+        self.current().function.uses_this = source.uses_this;
         for parameter in &source.parameters {
             self.new_slot(parameter.variable);
         }

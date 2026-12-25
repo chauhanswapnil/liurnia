@@ -33,8 +33,16 @@ pub struct Signature {
 pub struct StructInfo {
     pub name: String,
     pub fields: Vec<(String, Type)>,
-    /// Signatures without `this`.
-    pub methods: Vec<(String, Rc<Signature>)>,
+    pub methods: Vec<MethodInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MethodInfo {
+    pub name: String,
+    /// Does not include `this`.
+    pub signature: Rc<Signature>,
+    /// If false, it can be called on the struct itself. Known once its body is checked.
+    pub uses_this: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +80,8 @@ pub struct Function {
     pub parameters: Vec<Parameter>,
     pub signature: Rc<Signature>,
     pub body: Box<Stmt>,
+    /// True for a method that can only be called on a value.
+    pub uses_this: bool,
     /// The methods, if this function creates a struct.
     pub methods: Vec<Function>,
 }
@@ -117,6 +127,11 @@ pub enum ExprKind {
     New(StructId, Vec<Expr>),
     /// Stop the program unless the value has this type.
     Check(Type, Box<Expr>),
+}
+
+/// Describes the problem if a method that uses `this` is read from the struct itself.
+pub fn needs_value(method: &str, name: &str) -> String {
+    format!("{} uses \"this\", so it needs a {} value", method, name)
 }
 
 /// Describes the problem if a call gives the wrong number of arguments.

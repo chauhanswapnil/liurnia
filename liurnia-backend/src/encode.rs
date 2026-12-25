@@ -24,6 +24,7 @@ impl Bytecode {
                 writer.number(parameter.encode() as usize)
             });
             writer.number(function.required as usize);
+            writer.0.push(u8::from(function.uses_this));
             writer.number(function.slots as usize);
             writer.list(&function.captures, |writer, capture| {
                 let (kind, index) = match capture {
@@ -74,6 +75,7 @@ impl Bytecode {
                     file: Rc::from(reader.string()?),
                     parameters: reader.list(Reader::runtime_type)?,
                     required: reader.small()?,
+                    uses_this: reader.take(1)?[0] == 1,
                     slots: reader.small()?,
                     captures: reader.list(|reader| match reader.take(1)?[0] {
                         0 => Some(Capture::Local(reader.small()?)),

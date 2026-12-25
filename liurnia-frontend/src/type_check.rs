@@ -2,7 +2,7 @@ use crate::ast::{self, BinaryOperator, Identifier, Program, TypeAnnotation, Unar
 use crate::modules::Module;
 use crate::position::{Diagnostic, SourceError, Span, WithSpan};
 use crate::typed::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 type Names = HashMap<String, Symbol>;
@@ -41,6 +41,10 @@ pub struct Checker {
     interactive: bool,
     scopes: Vec<Scope>,
     functions: Vec<FunctionContext>,
+    /// The `this` variable of each method that uses it.
+    used_this: HashSet<VariableId>,
+    /// Functions read from a struct itself, which must not use `this`.
+    struct_calls: Vec<(StructId, usize, Span)>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -96,6 +100,15 @@ impl Checker {
             }
         }
         let body = self.block(statements);
+        // Every method body is checked by now, so it is known which ones use `this`.
+        for (id, index, span) in std::mem::take(&mut self.struct_calls) {
+            let details = &self.structs[id];
+            let method = &details.methods[index];
+            if method.uses_this {
+                let message = needs_value(&method.name, &details.name);
+                self.error(message, span);
+            }
+        }
         if module.interactive {
             self.interactive_names = body.1.clone();
         }
@@ -141,9 +154,11 @@ impl Checker {
                     self.error(message, method.name.span);
                 }
                 let signature = self.function_signature(&method.parameters.value, &method.returns);
-                self.structs[id]
-                    .methods
-                    .push((method.name.value.clone(), signature));
+                self.structs[id].methods.push(MethodInfo {
+                    name: method.name.value.clone(),
+                    signature,
+                    uses_this: false,
+                });
             }
             constructors.push((name, fields, methods, variable, id, signature));
         }
@@ -183,8 +198,10 @@ impl Checker {
                 Stmt::Return(Some(expr(ExprKind::New(id, values), name.span)))
             });
             for (index, method) in methods.iter().enumerate() {
-                let signature = self.structs[id].methods[index].1.clone();
-                function.methods.push(self.method(id, method, &signature));
+                let signature = self.structs[id].methods[index].signature.clone();
+                let method = self.method(id, method, &signature);
+                self.structs[id].methods[index].uses_this = method.uses_this;
+                function.methods.push(method);
             }
             checked.push((variable, function));
         }
@@ -265,7 +282,10 @@ impl Checker {
             required: signature.required + 1,
             returns: signature.returns.clone(),
         });
-        self.declared_function(&method.name, &parameters, signature, &method.body)
+        let mut function =
+            self.declared_function(&method.name, &parameters, signature, &method.body);
+        function.uses_this = self.used_this.contains(&function.parameters[0].variable);
+        function
     }
 
     fn declared_function(
@@ -320,6 +340,7 @@ impl Checker {
             parameters: checked,
             signature,
             body,
+            uses_this: false,
             methods: Vec::new(),
         }
     }
@@ -405,7 +426,11 @@ impl Checker {
                 let name = "this".to_string();
                 if self.scopes.iter().any(|s| s.names.contains_key(&name)) {
                     let this = ast::Expr::Variable(WithSpan::new(name, source.span));
-                    return self.expression(&WithSpan::new(this, source.span));
+                    let this = self.expression(&WithSpan::new(this, source.span));
+                    if let ExprKind::Variable(variable) = this.0.kind {
+                        self.used_this.insert(variable);
+                    }
+                    return this;
                 }
                 self.error("\"this\" only works in a method".to_string(), source.span);
                 (ExprKind::Nil, Type::Any)
@@ -450,7 +475,13 @@ impl Checker {
             },
             ast::Expr::Call(callee, arguments) => self.call(callee, arguments, source.span),
             ast::Expr::Get(object, name) => {
+                let struct_id = self.named_struct(object);
                 let object = self.expression(object);
+                if let Some(id) = struct_id {
+                    let found = self.struct_function(id, name);
+                    let kind = ExprKind::Get(Box::new(object.0), name.value.clone());
+                    return (expr(kind, source.span), found);
+                }
                 let found = match self.method_signature(&object.1, &name.value) {
                     Some(signature) => Type::Function(signature),
                     None => self.field(&object.1, name),
@@ -458,13 +489,14 @@ impl Checker {
                 (ExprKind::Get(Box::new(object.0), name.value.clone()), found)
             }
             ast::Expr::Set(object, name, value) => {
+                let is_struct = self.named_struct(object).is_some();
                 let object = self.expression(object);
-                let wanted = match self.method_signature(&object.1, &name.value) {
-                    Some(_) => {
-                        self.error(cannot_replace(&name.value), name.span);
-                        Type::Any
-                    }
-                    None => self.field(&object.1, name),
+                let is_method = self.method_signature(&object.1, &name.value).is_some();
+                let wanted = if is_struct || is_method {
+                    self.error(cannot_replace(&name.value), name.span);
+                    Type::Any
+                } else {
+                    self.field(&object.1, name)
                 };
                 let value = self.expect(value, &wanted);
                 (
@@ -579,8 +611,37 @@ impl Checker {
             return None;
         }
         let mut methods = self.structs[*id].methods.iter();
-        let (_, signature) = methods.find(|(method, _)| method == name)?;
-        Some(signature.clone())
+        let method = methods.find(|method| method.name == name)?;
+        Some(method.signature.clone())
+    }
+
+    /// The struct, if the expression is the name of one and not a value.
+    fn named_struct(&self, source: &WithSpan<ast::Expr>) -> Option<StructId> {
+        match &source.value {
+            ast::Expr::Grouping(inner) => self.named_struct(inner),
+            ast::Expr::Variable(name) => match self.symbol(&name.value) {
+                Some(Symbol::Struct(_, id, _)) => Some(*id),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The type of a function read from the struct itself, as in Point.origin.
+    fn struct_function(&mut self, id: StructId, name: &WithSpan<Identifier>) -> Type {
+        let details = &self.structs[id];
+        let index = details.methods.iter().position(|m| m.name == name.value);
+        match index {
+            Some(index) => {
+                self.struct_calls.push((id, index, name.span));
+                Type::Function(details.methods[index].signature.clone())
+            }
+            None => {
+                let message = format!("{} has no function {}", details.name, name.value);
+                self.error(message, name.span);
+                Type::Any
+            }
+        }
     }
 
     fn field_type(&self, id: StructId, name: &str) -> Option<Type> {
@@ -640,12 +701,7 @@ impl Checker {
             TypeAnnotation::Bool => Type::Bool,
             TypeAnnotation::Any => Type::Any,
             TypeAnnotation::Identifier(name) => {
-                let symbol = self
-                    .scopes
-                    .iter()
-                    .rev()
-                    .find_map(|scope| scope.names.get(name));
-                if let Some(Symbol::Struct(_, id, _)) = symbol {
+                if let Some(Symbol::Struct(_, id, _)) = self.symbol(name) {
                     return Type::Struct(*id);
                 }
                 self.error(format!("{} is not a type", name), annotation.span);
@@ -654,13 +710,13 @@ impl Checker {
         }
     }
 
+    fn symbol(&self, name: &str) -> Option<&Symbol> {
+        let mut scopes = self.scopes.iter().rev();
+        scopes.find_map(|scope| scope.names.get(name))
+    }
+
     fn find(&mut self, name: &WithSpan<Identifier>) -> Option<Symbol> {
-        let symbol = self
-            .scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.names.get(&name.value))
-            .cloned();
+        let symbol = self.symbol(&name.value).cloned();
         match &symbol {
             Some(Symbol::Variable(id, _) | Symbol::Function(id, _) | Symbol::Struct(id, _, _)) => {
                 let current = self.current_function();
@@ -731,7 +787,7 @@ impl Checker {
 impl StructInfo {
     fn has_member(&self, name: &str) -> bool {
         self.fields.iter().any(|(field, _)| field == name)
-            || self.methods.iter().any(|(method, _)| method == name)
+            || self.methods.iter().any(|method| method.name == name)
     }
 }
 
@@ -858,7 +914,7 @@ mod tests {
                 "3:3: error: P has no field z",
                 "4:7: error: Expected number got string",
                 "5:3: error: number has no field x",
-                "6:3: error: function has no field x",
+                "6:3: error: P has no function x",
                 "7:1: error: \"this\" only works in a method",
                 "8:8: error: p is not a type",
                 "1:23: error: x is already defined",
@@ -883,9 +939,31 @@ mod tests {
                 "6:3: error: add cannot be given a new value",
                 "7:17: error: Expected string got number",
                 "8:3: error: P has no field none",
-                "9:3: error: function has no field add",
                 "2:50: error: P has no field y",
                 "2:29: error: bad must return bool on every path",
+                "9:3: error: add uses \"this\", so it needs a P value",
+            ]
+        );
+    }
+
+    #[test]
+    fn checks_functions_called_on_a_struct() {
+        assert_eq!(
+            errors(
+                "struct P { x: number; fun add(a: number, b = 1) -> number return a + b;\n\
+                 fun inner() { fun f() { return this; } return f; }\n\
+                 fun default(a = this.x) {} }\n\
+                 var n: string = P.add(1);\nP.add(\"a\");\nP.add();\nP.x;\n\
+                 P.inner();\nP.default();\nvar p = P.add(2, 3) + (P).add(1) + P(1).add(1);\nP.add = 1;"
+            ),
+            vec![
+                "4:17: error: Expected string got number",
+                "5:7: error: Expected number got string",
+                "6:1: error: Expected 1 to 2 arguments got 0",
+                "7:3: error: P has no function x",
+                "11:3: error: add cannot be given a new value",
+                "8:3: error: inner uses \"this\", so it needs a P value",
+                "9:3: error: default uses \"this\", so it needs a P value",
             ]
         );
     }
