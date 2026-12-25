@@ -1,7 +1,9 @@
 mod chunk;
 mod compiler;
+mod encode;
+mod value;
 mod vm;
 
-pub use chunk::Chunk;
+pub use chunk::Bytecode;
 pub use compiler::compile;
-pub use vm::run;
+pub use vm::{RunError, Vm};

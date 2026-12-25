@@ -4,8 +4,10 @@ use crate::position::Diagnostic;
 use crate::tokenizer::tokenize_with_context;
 
 pub mod ast;
+pub mod modules;
 pub mod position;
 pub mod type_check;
+pub mod typed;
 
 mod common;
 mod parse_expr;
