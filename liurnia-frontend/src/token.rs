@@ -62,6 +62,7 @@ pub enum TokenType {
     Number, // number
     String, // string
     Bool,   // bool
+    Any,    // any
 
     True,  // true
     False, // false
@@ -137,6 +138,7 @@ pub enum TokenKind {
     Number, // number
     String, // string
     Bool,   // bool
+    Any,    // any
 
     True,  // true
     False, // false
@@ -206,6 +208,7 @@ impl From<&TokenType> for TokenKind {
             TokenType::Number => TokenKind::Number,
             TokenType::String => TokenKind::String,
             TokenType::Bool => TokenKind::Bool,
+            TokenType::Any => TokenKind::Any,
             TokenType::True => TokenKind::True,
             TokenType::False => TokenKind::False,
             TokenType::Use => TokenKind::Use,
@@ -266,6 +269,7 @@ impl Display for TokenKind {
                 TokenKind::Number => "Number",
                 TokenKind::String => "String",
                 TokenKind::Bool => "Bool",
+                TokenKind::Any => "Any",
                 TokenKind::True => "true",
                 TokenKind::False => "false",
                 TokenKind::Use => "use",

@@ -119,23 +119,16 @@ fn parse_fun_declaration(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
         let _ = parser.expect(TokenKind::Greater)?;
         return_type = Some(parse_type_annotation(parser)?);
     }
-    let fun_body_begin = parser.expect(TokenKind::LeftBrace)?;
-    let mut function_body: Vec<WithSpan<Stmt>> = Vec::new();
-    while !parser.check(TokenKind::RightBrace) {
-        function_body.push(parse_declaration(parser)?);
-    }
-    let fun_body_end = parser.expect(TokenKind::RightBrace)?;
+    let function_body = parse_statement(parser)?;
+    let end_span = function_body.span;
     Ok(WithSpan::new(
         Stmt::Function(
             fun_name.clone(),
             parameters,
             return_type,
-            WithSpan {
-                value: function_body,
-                span: Span::union_span(fun_body_begin.span, fun_body_end.span),
-            },
+            Box::new(function_body),
         ),
-        Span::union_span(fun_keyword.span, fun_body_end.span),
+        Span::union_span(fun_keyword.span, end_span),
     ))
 }
 
@@ -193,6 +186,13 @@ fn parse_type_annotation(parser: &mut Parser) -> Result<WithSpan<TypeAnnotation>
                 span: token.span,
             }
         }
+        TokenKind::Any => {
+            let token = parser.advance();
+            WithSpan {
+                value: TypeAnnotation::Any,
+                span: token.span,
+            }
+        }
         _ => {
             let ident = expect_identifier(parser)?;
             WithSpan {
@@ -223,13 +223,11 @@ fn parse_statement(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
 
 fn parse_while_statement(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
     let begin_token = parser.expect(TokenKind::While)?;
-    parser.expect(TokenKind::LeftParen)?;
     let condition = parse_expr(parser)?;
-    parser.expect(TokenKind::RightParen)?;
-    let while_block = parse_block_statement(parser)?;
-    let end_span = while_block.span;
+    let while_body = parse_statement(parser)?;
+    let end_span = while_body.span;
     Ok(WithSpan::new(
-        Stmt::WhileStatement(Box::new(condition), Box::new(while_block)),
+        Stmt::WhileStatement(Box::new(condition), Box::new(while_body)),
         Span::union_span(begin_token.span, end_span),
     ))
 }
@@ -262,9 +260,7 @@ fn parse_return_statement(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
 
 fn parse_if_statement(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
     let begin_token = parser.expect(TokenKind::If)?;
-    parser.expect(TokenKind::LeftParen)?;
     let condition = parse_expr(parser)?;
-    parser.expect(TokenKind::RightParen)?;
     let if_body = parse_statement(parser)?;
     let mut end_span = if_body.span;
     let mut else_body: Option<WithSpan<Stmt>> = None;
@@ -285,11 +281,85 @@ fn parse_if_statement(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::ast::{Expr, Stmt, UseStatement};
-    use crate::parse_stmt::{parse_return_statement, parse_use_statements};
+    use crate::ast::{Expr, Program, Stmt, TypeAnnotation, UseStatement};
+    use crate::parse_stmt::{parse_program, parse_return_statement, parse_use_statements};
     use crate::parser::Parser;
     use crate::position::{Span, WithSpan};
     use crate::tokenizer::tokenize_with_context;
+
+    fn parse_one(code: &str) -> WithSpan<Stmt> {
+        let tokens = tokenize_with_context(code);
+        let mut parser = Parser::new(&tokens);
+        let program = parse_program(&mut parser);
+        let Ok(Program::Module(_, mut statements)) = program else {
+            panic!("{:?}", parser.diagnostics());
+        };
+        assert_eq!(statements.len(), 1);
+        statements.remove(0)
+    }
+
+    #[test]
+    fn test_if_without_parentheses() {
+        let stmt = parse_one("if a < b { c; } else d;");
+        assert_eq!(stmt.span, Span::easy_span_create((1, 0), (1, 23)));
+        let Stmt::IfStatement(condition, body, Some(else_body)) = stmt.value else {
+            panic!("expected an if statement with an else");
+        };
+        assert!(matches!(condition.value, Expr::Binary(..)));
+        assert!(matches!(body.value, Stmt::Block(_)));
+        assert!(matches!(else_body.value, Stmt::ExpressionStatement(_)));
+    }
+
+    #[test]
+    fn test_if_condition_takes_in_as_much_as_it_can() {
+        // Starts with a parenthesis, but the condition is the whole comparison.
+        let stmt = parse_one("if (a) < b { c; }");
+        let Stmt::IfStatement(condition, _, None) = stmt.value else {
+            panic!("expected an if statement");
+        };
+        assert!(matches!(condition.value, Expr::Binary(..)));
+    }
+
+    #[test]
+    fn test_while_without_parentheses() {
+        let Stmt::WhileStatement(condition, body) = parse_one("while a { b; }").value else {
+            panic!("expected a while statement");
+        };
+        assert!(matches!(condition.value, Expr::Variable(_)));
+        assert!(matches!(body.value, Stmt::Block(_)));
+    }
+
+    #[test]
+    fn test_while_body_can_be_any_statement() {
+        let Stmt::WhileStatement(condition, body) = parse_one("while (a) b;").value else {
+            panic!("expected a while statement");
+        };
+        assert!(matches!(condition.value, Expr::Grouping(_)));
+        assert!(matches!(body.value, Stmt::ExpressionStatement(_)));
+    }
+
+    #[test]
+    fn test_function_body_can_be_any_statement() {
+        let stmt = parse_one("fun one() -> number return 1;");
+        assert_eq!(stmt.span, Span::easy_span_create((1, 0), (1, 29)));
+        let Stmt::Function(_, _, Some(_), body) = stmt.value else {
+            panic!("expected a function with a return type");
+        };
+        assert!(matches!(body.value, Stmt::ReturnStatement(Some(_))));
+
+        let Stmt::Function(_, _, None, body) = parse_one("fun f() { a; b; }").value else {
+            panic!("expected a function");
+        };
+        assert!(matches!(body.value, Stmt::Block(statements) if statements.len() == 2));
+    }
+
+    #[test]
+    fn test_any_type() {
+        let Stmt::Variable(_, Some(annotation), None) = parse_one("var a: any;").value else {
+            panic!("expected a variable with a type");
+        };
+        assert_eq!(annotation.value, TypeAnnotation::Any);
+    }
 
     #[test]
     fn test_use_stmt() {

@@ -170,6 +170,7 @@ impl<'a> Lexer<'a> {
         keywords.insert("number", TokenType::Number);
         keywords.insert("string", TokenType::String);
         keywords.insert("bool", TokenType::Bool);
+        keywords.insert("any", TokenType::Any);
         keywords.insert("true", TokenType::True);
         keywords.insert("false", TokenType::False);
         keywords.insert("use", TokenType::Use);
