@@ -206,6 +206,7 @@ fn parse_type_annotation(parser: &mut Parser) -> Result<WithSpan<TypeAnnotation>
 
 fn parse_statement(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
     match parser.peek() {
+        TokenKind::Print => parse_print_statement(parser),
         TokenKind::Return => parse_return_statement(parser),
         TokenKind::If => parse_if_statement(parser),
         TokenKind::While => parse_while_statement(parser),
@@ -241,6 +242,18 @@ fn parse_block_statement(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
     let end_token = parser.expect(TokenKind::RightBrace)?;
     Ok(WithSpan::new(
         Stmt::Block(statements),
+        Span::union_span(begin_token.span, end_token.span),
+    ))
+}
+
+fn parse_print_statement(parser: &mut Parser) -> Result<WithSpan<Stmt>, ()> {
+    let begin_token = parser.expect(TokenKind::Print)?;
+    parser.expect(TokenKind::LeftParen)?;
+    let expr = parse_expr(parser)?;
+    parser.expect(TokenKind::RightParen)?;
+    let end_token = parser.expect(TokenKind::Semicolon)?;
+    Ok(WithSpan::new(
+        Stmt::PrintStatement(Box::new(expr)),
         Span::union_span(begin_token.span, end_token.span),
     ))
 }
@@ -351,6 +364,16 @@ mod tests {
             panic!("expected a function");
         };
         assert!(matches!(body.value, Stmt::Block(statements) if statements.len() == 2));
+    }
+
+    #[test]
+    fn test_print() {
+        let stmt = parse_one("print(1 + 2);");
+        assert_eq!(stmt.span, Span::easy_span_create((1, 0), (1, 13)));
+        let Stmt::PrintStatement(expr) = stmt.value else {
+            panic!("expected a print statement");
+        };
+        assert!(matches!(expr.value, Expr::Binary(..)));
     }
 
     #[test]

@@ -33,6 +33,7 @@ pub enum Stmt {
         Option<Box<WithSpan<Stmt>>>,
     ),
     WhileStatement(Box<WithSpan<Expr>>, Box<WithSpan<Stmt>>),
+    PrintStatement(Box<WithSpan<Expr>>),
     ReturnStatement(Option<Box<WithSpan<Expr>>>),
     Block(Vec<WithSpan<Stmt>>),
 }

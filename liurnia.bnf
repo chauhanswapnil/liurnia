@@ -43,6 +43,7 @@
 
 <statement> ::= <if_stmt>
               | <while_stmt>
+              | <print_stmt>
               | <return_stmt>
               | <block_stmt>
               | <expression_stmt>
@@ -56,6 +57,7 @@
 
 <while_stmt> ::= "while" <expr> <statement>
 
+<print_stmt> ::= "print" "(" <expr> ")" ";"
 <return_stmt> ::= "return" [ <expr> ] ";"
 <block_stmt> ::= "{" { <declaration> } "}"
 <expression_stmt> ::= <expr> ";"
@@ -117,4 +119,4 @@
             | "nil" | "number" | "or" | "print" | "return" | "string"
             | "struct" | "this" | "true" | "type" | "use" | "var" | "while"
 
-; The tokenizer knows "print", "type", "[", "]" and "|", but no rule uses them yet.
+; The tokenizer knows "type", "[", "]" and "|", but no rule uses them yet.

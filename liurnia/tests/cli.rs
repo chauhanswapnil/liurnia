@@ -36,7 +36,34 @@ fn repl_exits_at_end_of_input() {
 
 #[test]
 fn valid_file_exits_with_success() {
-    assert!(run_source("valid.li", "var a = 1;").success());
+    assert!(run_source("valid.li", "print(1);").success());
+}
+
+#[test]
+fn runs_a_file_and_prints_only_its_output() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("arithmetic.li");
+    std::fs::write(&path, "print(1 + 2 * 3);\nprint(-(4 - 1) / 2);").unwrap();
+    let output = liurnia().arg(path).stdout(Stdio::piped()).output().unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "7\n-1.5\n");
+}
+
+#[test]
+fn type_error_prints_its_position_and_runs_nothing() {
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("type_error.li");
+    std::fs::write(&path, "print(1);\nprint(1 + true);").unwrap();
+    let output = liurnia()
+        .arg(&path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!("{}:2:11: error: Expected number got bool\n", path.display())
+    );
 }
 
 #[test]
